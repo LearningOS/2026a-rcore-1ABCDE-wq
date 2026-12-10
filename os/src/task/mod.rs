@@ -55,8 +55,6 @@ lazy_static! {
             task_cx: TaskContext::zero_init(),
             task_status: TaskStatus::UnInit,
             syscall_count: 0,
-            syscall_ids: [0; MAX_SYSCALL_NUM],
-            syscall_ret: [0; MAX_SYSCALL_NUM],
             tracing: false,
         }; MAX_APP_NUM];
         for (i, task) in tasks.iter_mut().enumerate() {
@@ -174,6 +172,13 @@ pub fn exit_current_and_run_next() {
     run_next_task();
 }
 
+/// Per-task syscall history, kept out of the TCB so that the TCB stays small
+/// and can be initialised on the kernel stack.
+static mut SYSCALL_IDS: [[usize; MAX_SYSCALL_NUM]; MAX_APP_NUM] =
+    [[0; MAX_SYSCALL_NUM]; MAX_APP_NUM];
+static mut SYSCALL_RET: [[isize; MAX_SYSCALL_NUM]; MAX_APP_NUM] =
+    [[0; MAX_SYSCALL_NUM]; MAX_APP_NUM];
+
 /// Record one syscall (id + return value) for the current task.
 pub fn record_current_syscall(syscall_id: usize, ret: isize) {
     let mut inner = TASK_MANAGER.inner.exclusive_access();
@@ -181,8 +186,10 @@ pub fn record_current_syscall(syscall_id: usize, ret: isize) {
     let task = &mut inner.tasks[current];
     let index = task.syscall_count;
     if index < MAX_SYSCALL_NUM {
-        task.syscall_ids[index] = syscall_id;
-        task.syscall_ret[index] = ret;
+        unsafe {
+            SYSCALL_IDS[current][index] = syscall_id;
+            SYSCALL_RET[current][index] = ret;
+        }
         task.syscall_count = index + 1;
     }
     if task.tracing {
@@ -201,9 +208,9 @@ pub fn set_current_task_tracing(enabled: bool) {
 pub fn current_task_syscall_id(index: usize) -> isize {
     let inner = TASK_MANAGER.inner.exclusive_access();
     let current = inner.current_task;
-    let task = &inner.tasks[current];
-    if index < task.syscall_count {
-        task.syscall_ids[index] as isize
+    let count = inner.tasks[current].syscall_count;
+    if index < count {
+        unsafe { SYSCALL_IDS[current][index] as isize }
     } else {
         -1
     }
@@ -213,9 +220,9 @@ pub fn current_task_syscall_id(index: usize) -> isize {
 pub fn current_task_syscall_ret(index: usize) -> isize {
     let inner = TASK_MANAGER.inner.exclusive_access();
     let current = inner.current_task;
-    let task = &inner.tasks[current];
-    if index < task.syscall_count {
-        task.syscall_ret[index]
+    let count = inner.tasks[current].syscall_count;
+    if index < count {
+        unsafe { SYSCALL_RET[current][index] }
     } else {
         -1
     }
