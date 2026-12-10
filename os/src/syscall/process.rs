@@ -1,6 +1,9 @@
 //! Process management syscalls
 use crate::{
-    task::{exit_current_and_run_next, suspend_current_and_run_next},
+    task::{
+        current_task_syscall_id, current_task_syscall_ret, exit_current_and_run_next,
+        set_current_task_tracing, suspend_current_and_run_next,
+    },
     timer::get_time_us,
 };
 
@@ -38,8 +41,20 @@ pub fn sys_get_time(ts: *mut TimeVal, _tz: usize) -> isize {
     0
 }
 
-// TODO: implement the syscall
-pub fn sys_trace(_trace_request: usize, _id: usize, _data: usize) -> isize {
+/// trace syscall
+///
+/// - `trace_request == 0`: start tracing every syscall of the current task (returns 0)
+/// - `trace_request == 1`: return the syscall id of the task's `id`-th syscall
+/// - `trace_request == 2`: return the return value of the task's `id`-th syscall
+pub fn sys_trace(trace_request: usize, id: usize, _data: usize) -> isize {
     trace!("kernel: sys_trace");
-    -1
+    match trace_request {
+        0 => {
+            set_current_task_tracing(true);
+            0
+        }
+        1 => current_task_syscall_id(id),
+        2 => current_task_syscall_ret(id),
+        _ => -1,
+    }
 }

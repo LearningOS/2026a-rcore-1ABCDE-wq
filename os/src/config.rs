@@ -15,6 +15,9 @@ pub const APP_BASE_ADDRESS: usize = 0x80400000;
 /// size limit of app
 pub const APP_SIZE_LIMIT: usize = 0x20000;
 
+/// max number of syscalls recorded per task (for `sys_trace`)
+pub const MAX_SYSCALL_NUM: usize = 500;
+
 /// clock frequency
 pub const CLOCK_FREQ: usize = 12500000;
 /// the physical memory end

@@ -14,7 +14,7 @@ mod switch;
 #[allow(clippy::module_inception)]
 mod task;
 
-use crate::config::MAX_APP_NUM;
+use crate::config::{MAX_APP_NUM, MAX_SYSCALL_NUM};
 use crate::loader::{get_num_app, init_app_cx};
 use crate::sync::UPSafeCell;
 use lazy_static::*;
@@ -54,6 +54,10 @@ lazy_static! {
         let mut tasks = [TaskControlBlock {
             task_cx: TaskContext::zero_init(),
             task_status: TaskStatus::UnInit,
+            syscall_count: 0,
+            syscall_ids: [0; MAX_SYSCALL_NUM],
+            syscall_ret: [0; MAX_SYSCALL_NUM],
+            tracing: false,
         }; MAX_APP_NUM];
         for (i, task) in tasks.iter_mut().enumerate() {
             task.task_cx = TaskContext::goto_restore(init_app_cx(i));
@@ -168,4 +172,51 @@ pub fn suspend_current_and_run_next() {
 pub fn exit_current_and_run_next() {
     mark_current_exited();
     run_next_task();
+}
+
+/// Record one syscall (id + return value) for the current task.
+pub fn record_current_syscall(syscall_id: usize, ret: isize) {
+    let mut inner = TASK_MANAGER.inner.exclusive_access();
+    let current = inner.current_task;
+    let task = &mut inner.tasks[current];
+    let index = task.syscall_count;
+    if index < MAX_SYSCALL_NUM {
+        task.syscall_ids[index] = syscall_id;
+        task.syscall_ret[index] = ret;
+        task.syscall_count = index + 1;
+    }
+    if task.tracing {
+        println!("[trace] syscall {} returned {}", syscall_id, ret);
+    }
+}
+
+/// Enable or disable tracing for the current task.
+pub fn set_current_task_tracing(enabled: bool) {
+    let mut inner = TASK_MANAGER.inner.exclusive_access();
+    let current = inner.current_task;
+    inner.tasks[current].tracing = enabled;
+}
+
+/// Syscall id of the `index`-th syscall issued by the current task, or -1.
+pub fn current_task_syscall_id(index: usize) -> isize {
+    let inner = TASK_MANAGER.inner.exclusive_access();
+    let current = inner.current_task;
+    let task = &inner.tasks[current];
+    if index < task.syscall_count {
+        task.syscall_ids[index] as isize
+    } else {
+        -1
+    }
+}
+
+/// Return value of the `index`-th syscall issued by the current task, or -1.
+pub fn current_task_syscall_ret(index: usize) -> isize {
+    let inner = TASK_MANAGER.inner.exclusive_access();
+    let current = inner.current_task;
+    let task = &inner.tasks[current];
+    if index < task.syscall_count {
+        task.syscall_ret[index]
+    } else {
+        -1
+    }
 }
