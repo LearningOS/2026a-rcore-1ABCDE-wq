@@ -1,4 +1,4 @@
-//! Implementation of [`MapArea`] and [`MemorySet`].
+﻿//! Implementation of [`MapArea`] and [`MemorySet`].
 use super::{frame_alloc, FrameTracker};
 use super::{PTEFlags, PageTable, PageTableEntry};
 use super::{PhysAddr, PhysPageNum, VirtAddr, VirtPageNum};
@@ -75,6 +75,68 @@ impl MemorySet {
     /// Add a new MapArea into this MemorySet.
     /// Assuming that there are no conflicts in the virtual address
     /// space.
+    /// Map `len` bytes at `start` into this address space.
+    pub fn mmap(&mut self, start: VirtAddr, len: usize, prot: u8) -> bool {
+        if start.0 % PAGE_SIZE != 0 || len == 0 {
+            return false;
+        }
+        let end = match start.0.checked_add(len) {
+            Some(end) => end,
+            None => return false,
+        };
+        let start_vpn = start.floor();
+        let end_vpn: VirtPageNum = VirtAddr::from(end).ceil();
+        if end_vpn.0 <= start_vpn.0 {
+            return false;
+        }
+        for area in self.areas.iter() {
+            if start_vpn.0 < area.vpn_range.get_end().0
+                && area.vpn_range.get_start().0 < end_vpn.0
+            {
+                return false;
+            }
+        }
+        let mut perm = MapPermission::U;
+        if prot & 1 != 0 {
+            perm |= MapPermission::R;
+        }
+        if prot & 2 != 0 {
+            perm |= MapPermission::W;
+        }
+        if prot & 4 != 0 {
+            perm |= MapPermission::X;
+        }
+        self.push(
+            MapArea::new(start, VirtAddr::from(end), MapType::Framed, perm),
+            None,
+        );
+        true
+    }
+
+    /// Remove the mapping for exactly `[start, start + len)`.
+    pub fn munmap(&mut self, start: VirtAddr, len: usize) -> bool {
+        if start.0 % PAGE_SIZE != 0 || len == 0 || len % PAGE_SIZE != 0 {
+            return false;
+        }
+        let end = match start.0.checked_add(len) {
+            Some(end) => end,
+            None => return false,
+        };
+        let start_vpn = start.floor();
+        let end_vpn: VirtPageNum = VirtAddr::from(end).ceil();
+        let pos = self.areas.iter().position(|area| {
+            area.vpn_range.get_start().0 == start_vpn.0
+                && area.vpn_range.get_end().0 == end_vpn.0
+        });
+        match pos {
+            Some(index) => {
+                let mut area = self.areas.remove(index);
+                area.unmap(&mut self.page_table);
+                true
+            }
+            None => false,
+        }
+    }
     fn push(&mut self, mut map_area: MapArea, data: Option<&[u8]>) {
         map_area.map(&mut self.page_table);
         if let Some(data) = data {
@@ -447,3 +509,4 @@ pub fn remap_test() {
         .executable(),);
     println!("remap_test passed!");
 }
+

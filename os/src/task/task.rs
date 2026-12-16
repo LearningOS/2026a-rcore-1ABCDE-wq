@@ -1,4 +1,4 @@
-//! Types related to task management & Functions for completely changing TCB
+﻿//! Types related to task management & Functions for completely changing TCB
 use super::TaskContext;
 use super::{kstack_alloc, pid_alloc, KernelStack, PidHandle};
 use crate::config::TRAP_CONTEXT_BASE;
@@ -68,7 +68,15 @@ pub struct TaskControlBlockInner {
 
     /// Program break
     pub program_brk: usize,
+    /// Scheduling priority (for stride scheduling)
+    pub priority: usize,
+    /// Stride = BIG_STRIDE / priority
+    pub stride: usize,
+    /// Scheduling pass (virtual time)
+    pub pass: usize,
 }
+
+pub const BIG_STRIDE: usize = 1 << 20;
 
 impl TaskControlBlockInner {
     /// get the trap context
@@ -118,6 +126,9 @@ impl TaskControlBlock {
                     exit_code: 0,
                     heap_bottom: user_sp,
                     program_brk: user_sp,
+                    priority: 10,
+                    stride: BIG_STRIDE / 10,
+                    pass: 0,
                 })
             },
         };
@@ -191,6 +202,9 @@ impl TaskControlBlock {
                     exit_code: 0,
                     heap_bottom: parent_inner.heap_bottom,
                     program_brk: parent_inner.program_brk,
+                    priority: parent_inner.priority,
+                    stride: parent_inner.stride,
+                    pass: parent_inner.pass,
                 })
             },
         });
@@ -249,4 +263,12 @@ pub enum TaskStatus {
     Running,
     /// exited
     Zombie,
+}
+
+impl TaskControlBlockInner {
+    /// Set scheduling priority and recompute the stride.
+    pub fn set_priority(&mut self, prio: usize) {
+        self.priority = prio;
+        self.stride = BIG_STRIDE / prio.max(1);
+    }
 }

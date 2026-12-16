@@ -1,4 +1,4 @@
-//! Implementation of [`PageTableEntry`] and [`PageTable`].
+﻿//! Implementation of [`PageTableEntry`] and [`PageTable`].
 use super::{frame_alloc, FrameTracker, PhysAddr, PhysPageNum, StepByOne, VirtAddr, VirtPageNum};
 use alloc::string::String;
 use alloc::vec;
@@ -212,4 +212,42 @@ pub fn translated_refmut<T>(token: usize, ptr: *mut T) -> &'static mut T {
         .translate_va(VirtAddr::from(va))
         .unwrap()
         .get_mut()
+}
+
+/// Check that `[addr, addr + len)` lies in user space and every page is mapped
+/// with the required permission (`write` selects W, otherwise R).
+pub fn check_user_range(token: usize, addr: usize, len: usize, write: bool) -> bool {
+    if len == 0 {
+        return true;
+    }
+    let limit = 1usize << 38;
+    if addr == 0 || addr >= limit {
+        return false;
+    }
+    let end = match addr.checked_add(len) {
+        Some(end) => end,
+        None => return false,
+    };
+    if end > limit {
+        return false;
+    }
+    let page_table = PageTable::from_token(token);
+    let mut cur = addr;
+    while cur < end {
+        let vpn = VirtAddr::from(cur).floor();
+        match page_table.translate(vpn) {
+            Some(pte) => {
+                let flags = pte.flags();
+                if write && !flags.contains(PTEFlags::W) {
+                    return false;
+                }
+                if !write && !flags.contains(PTEFlags::R) {
+                    return false;
+                }
+            }
+            None => return false,
+        }
+        cur = (cur & !0xfff) + 0x1000;
+    }
+    true
 }

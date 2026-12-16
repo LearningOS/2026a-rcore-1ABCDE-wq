@@ -1,11 +1,12 @@
-//! Process management syscalls
+﻿//! Process management syscalls
 use alloc::sync::Arc;
 
 use crate::{
     loader::get_app_data_by_name,
-    mm::{translated_refmut, translated_str},
+    mm::{check_user_range, translated_byte_buffer, translated_refmut, translated_str},
     task::{
-        add_task, current_task, current_user_token, exit_current_and_run_next,
+        add_task, current_mmap, current_munmap, current_task, current_user_token,
+        exit_current_and_run_next, TaskControlBlock,
         suspend_current_and_run_next,
     },
 };
@@ -102,33 +103,59 @@ pub fn sys_waitpid(pid: isize, exit_code_ptr: *mut i32) -> isize {
     // ---- release current PCB automatically
 }
 
-/// YOUR JOB: get time with second and microsecond
-/// HINT: You might reimplement it with virtual memory management.
-/// HINT: What if [`TimeVal`] is splitted by two pages ?
-pub fn sys_get_time(_ts: *mut TimeVal, _tz: usize) -> isize {
-    trace!(
-        "kernel:pid[{}] sys_get_time NOT IMPLEMENTED",
-        current_task().unwrap().pid.0
-    );
-    -1
+/// get time with second and microsecond
+pub fn sys_get_time(ts: *mut TimeVal, _tz: usize) -> isize {
+    trace!("kernel:pid[{}] sys_get_time", current_task().unwrap().pid.0);
+    let token = current_user_token();
+    let len = core::mem::size_of::<TimeVal>();
+    if !check_user_range(token, ts as usize, len, true) {
+        return -1;
+    }
+    let us = crate::timer::get_time_us();
+    let tv = TimeVal {
+        sec: us / 1_000_000,
+        usec: us % 1_000_000,
+    };
+    let src = unsafe { core::slice::from_raw_parts(&tv as *const TimeVal as *const u8, len) };
+    let mut copied = 0usize;
+    for chunk in translated_byte_buffer(token, ts as *const u8, len) {
+        let n = chunk.len();
+        chunk.copy_from_slice(&src[copied..copied + n]);
+        copied += n;
+    }
+    0
 }
 
-/// YOUR JOB: Implement mmap.
-pub fn sys_mmap(_start: usize, _len: usize, _port: usize) -> isize {
-    trace!(
-        "kernel:pid[{}] sys_mmap NOT IMPLEMENTED",
-        current_task().unwrap().pid.0
-    );
-    -1
+/// mmap: `prot` bit0 = R, bit1 = W, bit2 = X.
+pub fn sys_mmap(start: usize, len: usize, prot: usize) -> isize {
+    trace!("kernel:pid[{}] sys_mmap", current_task().unwrap().pid.0);
+    if len == 0 || start == 0 || start % 0x1000 != 0 {
+        return -1;
+    }
+    if prot == 0 || prot & !0x7 != 0 {
+        return -1;
+    }
+    if start.checked_add(len).is_none() {
+        return -1;
+    }
+    if current_mmap(start, len, prot as u8) {
+        0
+    } else {
+        -1
+    }
 }
 
-/// YOUR JOB: Implement munmap.
-pub fn sys_munmap(_start: usize, _len: usize) -> isize {
-    trace!(
-        "kernel:pid[{}] sys_munmap NOT IMPLEMENTED",
-        current_task().unwrap().pid.0
-    );
-    -1
+/// munmap: start and len must be page aligned.
+pub fn sys_munmap(start: usize, len: usize) -> isize {
+    trace!("kernel:pid[{}] sys_munmap", current_task().unwrap().pid.0);
+    if len == 0 || start % 0x1000 != 0 || len % 0x1000 != 0 {
+        return -1;
+    }
+    if current_munmap(start, len) {
+        0
+    } else {
+        -1
+    }
 }
 
 /// change data segment size
@@ -141,21 +168,46 @@ pub fn sys_sbrk(size: i32) -> isize {
     }
 }
 
-/// YOUR JOB: Implement spawn.
-/// HINT: fork + exec =/= spawn
-pub fn sys_spawn(_path: *const u8) -> isize {
-    trace!(
-        "kernel:pid[{}] sys_spawn NOT IMPLEMENTED",
-        current_task().unwrap().pid.0
-    );
-    -1
+/// spawn a new process from an ELF file
+pub fn sys_spawn(path: *const u8) -> isize {
+    trace!("kernel:pid[{}] sys_spawn", current_task().unwrap().pid.0);
+    let token = current_user_token();
+    let path = translated_str(token, path);
+    if let Some(data) = get_app_data_by_name(path.as_str()) {
+        let new_task = TaskControlBlock::new(data);
+        let pid = new_task.pid.0;
+        let new_task = Arc::new(new_task);
+        let parent = current_task().unwrap();
+        let parent_pid = parent.pid.0;
+        {
+            let mut p_inner = parent.inner_exclusive_access();
+            p_inner.children.push(new_task.clone());
+        }
+        {
+            let mut c_inner = new_task.inner_exclusive_access();
+            c_inner.parent = Some(Arc::downgrade(&parent));
+        }
+        let _ = parent_pid;
+        add_task(new_task);
+        pid as isize
+    } else {
+        -1
+    }
 }
 
-// YOUR JOB: Set task priority.
-pub fn sys_set_priority(_prio: isize) -> isize {
-    trace!(
-        "kernel:pid[{}] sys_set_priority NOT IMPLEMENTED",
-        current_task().unwrap().pid.0
-    );
-    -1
+/// set the scheduling priority of the current task
+pub fn sys_set_priority(prio: isize) -> isize {
+    trace!("kernel:pid[{}] sys_set_priority", current_task().unwrap().pid.0);
+    if prio < 2 {
+        return -1;
+    }
+    let task = current_task().unwrap();
+    let mut inner = task.inner_exclusive_access();
+    inner.set_priority(prio as usize);
+    prio
 }
+
+
+
+
+

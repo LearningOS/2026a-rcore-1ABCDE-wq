@@ -1,4 +1,4 @@
-//!Implementation of [`TaskManager`]
+﻿//!Implementation of [`TaskManager`]
 use super::TaskControlBlock;
 use crate::sync::UPSafeCell;
 use alloc::collections::VecDeque;
@@ -21,9 +21,27 @@ impl TaskManager {
     pub fn add(&mut self, task: Arc<TaskControlBlock>) {
         self.ready_queue.push_back(task);
     }
-    /// Take a process out of the ready queue
+    /// Take the task with the smallest scheduling pass (stride scheduling)
+    /// out of the ready queue.
     pub fn fetch(&mut self) -> Option<Arc<TaskControlBlock>> {
-        self.ready_queue.pop_front()
+        if self.ready_queue.is_empty() {
+            return None;
+        }
+        let mut best = 0usize;
+        let mut best_pass = self.ready_queue[0].inner_exclusive_access().pass;
+        for i in 1..self.ready_queue.len() {
+            let pass = self.ready_queue[i].inner_exclusive_access().pass;
+            if pass < best_pass {
+                best = i;
+                best_pass = pass;
+            }
+        }
+        let task = self.ready_queue.remove(best).unwrap();
+        {
+            let mut inner = task.inner_exclusive_access();
+            inner.pass += inner.stride;
+        }
+        Some(task)
     }
 }
 
@@ -44,3 +62,4 @@ pub fn fetch_task() -> Option<Arc<TaskControlBlock>> {
     //trace!("kernel: TaskManager::fetch_task");
     TASK_MANAGER.exclusive_access().fetch()
 }
+
