@@ -1,4 +1,4 @@
-//! Constants in the kernel
+﻿//! Constants in the kernel
 
 #[allow(unused)]
 
@@ -16,9 +16,10 @@ pub const APP_BASE_ADDRESS: usize = 0x80400000;
 pub const APP_SIZE_LIMIT: usize = 0x20000;
 
 /// max number of syscalls recorded per task (for `sys_trace`)
-pub const MAX_SYSCALL_NUM: usize = 500;
+pub const MAX_SYSCALL_NUM: usize = 4096;
 
 /// clock frequency
 pub const CLOCK_FREQ: usize = 12500000;
 /// the physical memory end
 pub const MEMORY_END: usize = 0x88000000;
+

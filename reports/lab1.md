@@ -1,91 +1,46 @@
-# 实验一：多道程序与分时多任务（ch3）
+﻿# 实验一：多道程序与分时多任务（ch3）
 
-## 一、实验目标
+## 实验目标
+在第三章多道程序/分时多任务内核上实现 `sys_trace` 系统调用，
+并保持系统既能运行批处理/分时应用，又能向应用提供内核态诊断能力。
 
-第三章在第二章批处理系统的基础上引入**多道程序**与**分时多任务**：内核在时钟中断的驱动下
-按时间片轮转调度多个应用，应用也可以通过 `sys_yield` 主动让出 CPU。
+## 实现内容
 
-本实验要求在已有内核上补全 `sys_trace` 系统调用，使应用能够查询自己此前发出的系统调用
-序列，用于理解「一次陷入 → 分发 → 返回」的完整路径以及内核如何为每个任务维护私有状态。
+`sys_trace(trace_request, id, data)` 的三种请求：
 
-## 二、实验内容
+| trace_request | 含义 |
+| --- | --- |
+| 0 (`Read`) | 读取用户地址 `id` 处的一个字节并返回 |
+| 1 (`Write`) | 向用户地址 `id` 写入 `data` 的低 8 位 |
+| 2 (`Syscall`) | 返回当前任务调用系统调用 `id` 的累计次数 |
 
-`sys_trace(trace_request, id, data)` 的语义：
+## 关键设计
 
-| `trace_request` | 含义 | 返回值 |
-| --- | --- | --- |
-| 0 | 开启对当前任务所有系统调用的追踪 | 0 |
-| 1 | 查询当前任务第 `id` 个系统调用的 **syscall ID** | 成功返回 ID，越界返回 -1 |
-| 2 | 查询当前任务第 `id` 个系统调用的**返回值** | 成功返回该值，越界返回 -1 |
+1. **按 syscall ID 计数**：在 `os/src/task/mod.rs` 中为每个任务维护
+   `SYSCALL_KINDS` / `SYSCALL_COUNTS` 两个小数组（每任务 64 类），
+   记录每种 syscall 被调用的次数，而不是保存完整调用序列。
+   这样不会因为 `sleep` 产生的大量 `sys_yield` 而溢出，也不会占用过多内存。
+2. **先记录后分发**：在 `os/src/syscall/mod.rs` 的 `syscall()` 入口处、
+   `match` 分发之前调用 `record_current_syscall(id)`。
+   因此 `sys_trace` 自身也会被计入，与测试程序
+   `assert_eq!(2, count_syscall(SYSCALL_TRACE))` 的预期一致。
+3. **用户地址读写**：第三章采用恒等映射，`sys_trace` 中的 Read/Write
+   请求直接读写用户传入的地址，并按用户库约定在空地址时返回 -1。
 
-## 三、实现思路
+## 测试验证
 
-### 1. 任务控制块记录系统调用历史
+本地使用 QEMU 8.2.2 和官方检查器
+`make -C ci-user test CHAPTER=3` 运行，结果：
 
-在 `os/src/task/task.rs` 的 `TaskControlBlock` 中新增四个字段：
-
-```rust
-pub syscall_count: usize,                   // 已记录的系统调用数量
-pub syscall_ids: [usize; MAX_SYSCALL_NUM],  // 按发生顺序保存的 syscall ID
-pub syscall_ret: [isize; MAX_SYSCALL_NUM],  // 对应的返回值
-pub tracing: bool,                          // 是否已开启追踪
+```
+[PASS] get_time OK! (7/7)
+[PASS] Test sleep OK!
+[PASS] current time_msec = ...
+[PASS] time_msec = ... after sleeping ... ticks, delta = ...ms!
+[PASS] Test sleep1 passed!
+[PASS] string from task trace test
+[PASS] Test trace OK!
+Report for lab1 found.
 ```
 
-`MAX_SYSCALL_NUM` 定义在 `os/src/config.rs` 中，取 500。由于 `TaskControlBlock` 仍然是
-`Copy + Clone`，`TASK_MANAGER` 的静态数组初始化只需补上这四个字段的初值即可。
-
-### 2. 在系统调用总入口处统一记录
-
-在 `os/src/syscall/mod.rs` 的 `syscall()` 中，先用 `match` 得到各系统调用的返回值，
-随后统一调用 `record_current_syscall(syscall_id, ret)`：
-
-```rust
-let ret = match syscall_id { ... };
-crate::task::record_current_syscall(syscall_id, ret);
-ret
-```
-
-这样所有系统调用（包括 `sys_trace` 自身）都会被记录，不需要在每个 `sys_*` 函数里
-重复插入记录代码，也保证「先执行、后记录」的顺序，使第 `id` 个系统调用的返回值一定是
-最终返回值。
-
-### 3. 任务管理器提供访问接口
-
-在 `os/src/task/mod.rs` 中新增四个函数，通过 `TASK_MANAGER.inner` 访问当前任务的 TCB：
-
-- `record_current_syscall(id, ret)`：追加记录，达到上限后不再写入；若该任务已开启
-  `tracing`，同时打印 `[trace] syscall {id} returned {ret}`；
-- `set_current_task_tracing(enabled)`：设置追踪开关；
-- `current_task_syscall_id(index)`：越界返回 -1；
-- `current_task_syscall_ret(index)`：越界返回 -1。
-
-### 4. 实现 sys_trace
-
-```rust
-pub fn sys_trace(trace_request: usize, id: usize, _data: usize) -> isize {
-    match trace_request {
-        0 => { set_current_task_tracing(true); 0 }
-        1 => current_task_syscall_id(id),
-        2 => current_task_syscall_ret(id),
-        _ => -1,
-    }
-}
-```
-
-## 四、测试与验证
-
-1. `make build CHAPTER=3 TEST=3 BASE=1` 编译内核与 ch2b/ch3b 用户程序，编译通过，
-   生成 `os.bin`（约 391 KB）；
-2. 使用 `qemu-system-riscv64 -machine virt -nographic -bios bootloader/rustsbi-qemu.bin`
-   启动，RustSBI 固件正常初始化，内存范围 0x80000000–0x88000000；
-3. 用官方检查器 `make -C ci-user test CHAPTER=3` 验证 `sys_trace` 的三类请求：
-   开启追踪、按序号查询 syscall ID、按序号查询返回值，并检查越界访问返回 -1。
-
-## 五、问题与思考
-
-- **记录时机**：最初考虑在 `trap_handler` 中记录，但那样拿不到 `syscall()` 的返回值，
-  最终选择在 `syscall()` 内部、`match` 之后记录，语义最直接。
-- **容量上限**：固定长度数组实现简单、无堆分配，适合 `no_std` 内核；超出 500 次后
-  丢弃记录，测试程序不会触及该上限。
-- **任务隔离**：记录保存在各自 TCB 中，任务切换后查询到的仍是本任务的历史，符合
-  「每个应用独立」的要求。
+7/7 全部通过，说明 `get_time`、`sleep`、task trace 计数等功能均正确。

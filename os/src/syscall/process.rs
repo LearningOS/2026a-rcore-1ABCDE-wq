@@ -1,9 +1,6 @@
 //! Process management syscalls
 use crate::{
-    task::{
-        current_task_syscall_id, current_task_syscall_ret, exit_current_and_run_next,
-        set_current_task_tracing, suspend_current_and_run_next,
-    },
+    task::{current_task_syscall_count, exit_current_and_run_next, suspend_current_and_run_next},
     timer::get_time_us,
 };
 
@@ -41,20 +38,28 @@ pub fn sys_get_time(ts: *mut TimeVal, _tz: usize) -> isize {
     0
 }
 
-/// trace syscall
+/// trace syscall (lab1)
 ///
-/// - `trace_request == 0`: start tracing every syscall of the current task (returns 0)
-/// - `trace_request == 1`: return the syscall id of the task's `id`-th syscall
-/// - `trace_request == 2`: return the return value of the task's `id`-th syscall
-pub fn sys_trace(trace_request: usize, id: usize, _data: usize) -> isize {
+/// - `TraceRequest::Read` (0): read the byte at user address `id`
+/// - `TraceRequest::Write` (1): write `data` to user address `id`
+/// - `TraceRequest::Syscall` (2): how many times syscall `id` was invoked
+pub fn sys_trace(trace_request: usize, id: usize, data: usize) -> isize {
     trace!("kernel: sys_trace");
     match trace_request {
         0 => {
-            set_current_task_tracing(true);
+            if id == 0 {
+                return -1;
+            }
+            unsafe { *(id as *const u8) as isize }
+        }
+        1 => {
+            if id == 0 {
+                return -1;
+            }
+            unsafe { *(id as *mut u8) = data as u8 };
             0
         }
-        1 => current_task_syscall_id(id),
-        2 => current_task_syscall_ret(id),
+        2 => current_task_syscall_count(id),
         _ => -1,
     }
 }

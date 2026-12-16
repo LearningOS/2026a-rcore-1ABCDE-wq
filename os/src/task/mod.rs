@@ -1,4 +1,4 @@
-//! Task management implementation
+﻿//! Task management implementation
 //!
 //! Everything about task management, like starting and switching tasks is
 //! implemented here.
@@ -14,7 +14,7 @@ mod switch;
 #[allow(clippy::module_inception)]
 mod task;
 
-use crate::config::{MAX_APP_NUM, MAX_SYSCALL_NUM};
+use crate::config::MAX_APP_NUM;
 use crate::loader::{get_num_app, init_app_cx};
 use crate::sync::UPSafeCell;
 use lazy_static::*;
@@ -172,58 +172,46 @@ pub fn exit_current_and_run_next() {
     run_next_task();
 }
 
-/// Per-task syscall history, kept out of the TCB so that the TCB stays small
-/// and can be initialised on the kernel stack.
-static mut SYSCALL_IDS: [[usize; MAX_SYSCALL_NUM]; MAX_APP_NUM] =
-    [[0; MAX_SYSCALL_NUM]; MAX_APP_NUM];
-static mut SYSCALL_RET: [[isize; MAX_SYSCALL_NUM]; MAX_APP_NUM] =
-    [[0; MAX_SYSCALL_NUM]; MAX_APP_NUM];
 
-/// Record one syscall (id + return value) for the current task.
-pub fn record_current_syscall(syscall_id: usize, ret: isize) {
-    let mut inner = TASK_MANAGER.inner.exclusive_access();
+/// Per-task table of syscall invocation counts. Rather than storing every
+/// syscall id (which fills up quickly because `sleep` issues hundreds of
+/// `sys_yield` calls), count occurrences per syscall id.
+const MAX_SYSCALL_KINDS: usize = 64;
+
+static mut SYSCALL_KINDS: [[usize; MAX_SYSCALL_KINDS]; MAX_APP_NUM] =
+    [[0; MAX_SYSCALL_KINDS]; MAX_APP_NUM];
+static mut SYSCALL_COUNTS: [[usize; MAX_SYSCALL_KINDS]; MAX_APP_NUM] =
+    [[0; MAX_SYSCALL_KINDS]; MAX_APP_NUM];
+
+/// Record one syscall for the current task (called before dispatching it).
+pub fn record_current_syscall(syscall_id: usize) {
+    let inner = TASK_MANAGER.inner.exclusive_access();
     let current = inner.current_task;
-    let task = &mut inner.tasks[current];
-    let index = task.syscall_count;
-    if index < MAX_SYSCALL_NUM {
-        unsafe {
-            SYSCALL_IDS[current][index] = syscall_id;
-            SYSCALL_RET[current][index] = ret;
+    drop(inner);
+    unsafe {
+        let kinds = &mut SYSCALL_KINDS[current];
+        let counts = &mut SYSCALL_COUNTS[current];
+        if let Some(pos) = kinds.iter().position(|&kind| kind == syscall_id) {
+            counts[pos] += 1;
+        } else if let Some(pos) = kinds.iter().position(|&kind| kind == 0) {
+            kinds[pos] = syscall_id;
+            counts[pos] = 1;
         }
-        task.syscall_count = index + 1;
-    }
-    if task.tracing {
-        println!("[trace] syscall {} returned {}", syscall_id, ret);
     }
 }
 
-/// Enable or disable tracing for the current task.
-pub fn set_current_task_tracing(enabled: bool) {
-    let mut inner = TASK_MANAGER.inner.exclusive_access();
-    let current = inner.current_task;
-    inner.tasks[current].tracing = enabled;
-}
-
-/// Syscall id of the `index`-th syscall issued by the current task, or -1.
-pub fn current_task_syscall_id(index: usize) -> isize {
+/// How many times the current task has invoked syscall `syscall_id`.
+pub fn current_task_syscall_count(syscall_id: usize) -> isize {
     let inner = TASK_MANAGER.inner.exclusive_access();
     let current = inner.current_task;
-    let count = inner.tasks[current].syscall_count;
-    if index < count {
-        unsafe { SYSCALL_IDS[current][index] as isize }
-    } else {
-        -1
+    drop(inner);
+    unsafe {
+        let kinds = &SYSCALL_KINDS[current];
+        let counts = &SYSCALL_COUNTS[current];
+        match kinds.iter().position(|&kind| kind == syscall_id) {
+            Some(pos) => counts[pos] as isize,
+            None => 0,
+        }
     }
 }
 
-/// Return value of the `index`-th syscall issued by the current task, or -1.
-pub fn current_task_syscall_ret(index: usize) -> isize {
-    let inner = TASK_MANAGER.inner.exclusive_access();
-    let current = inner.current_task;
-    let count = inner.tasks[current].syscall_count;
-    if index < count {
-        unsafe { SYSCALL_RET[current][index] }
-    } else {
-        -1
-    }
-}
