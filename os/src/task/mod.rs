@@ -1,4 +1,4 @@
-//! Task management implementation
+﻿//! Task management implementation
 //!
 //! Everything about task management, like starting and switching tasks is
 //! implemented here.
@@ -201,4 +201,42 @@ pub fn current_trap_cx() -> &'static mut TrapContext {
 /// Change the current 'Running' task's program break
 pub fn change_program_brk(size: i32) -> Option<usize> {
     TASK_MANAGER.change_current_program_brk(size)
+}
+
+/// Record one syscall invocation for the current task.
+pub fn record_current_syscall(syscall_id: usize) {
+    let mut inner = TASK_MANAGER.inner.exclusive_access();
+    let current = inner.current_task;
+    if syscall_id < 512 {
+        inner.tasks[current].syscall_counts[syscall_id] += 1;
+    }
+}
+
+/// How many times the current task invoked syscall `syscall_id`.
+pub fn current_task_syscall_count(syscall_id: usize) -> isize {
+    let inner = TASK_MANAGER.inner.exclusive_access();
+    let current = inner.current_task;
+    if syscall_id < 512 {
+        inner.tasks[current].syscall_counts[syscall_id] as isize
+    } else {
+        0
+    }
+}
+
+/// Map user pages for the current task.
+pub fn current_mmap(start: usize, len: usize, prot: u8) -> bool {
+    let mut inner = TASK_MANAGER.inner.exclusive_access();
+    let current = inner.current_task;
+    inner.tasks[current]
+        .memory_set
+        .mmap(crate::mm::VirtAddr::from(start), len, prot)
+}
+
+/// Unmap user pages for the current task.
+pub fn current_munmap(start: usize, len: usize) -> bool {
+    let mut inner = TASK_MANAGER.inner.exclusive_access();
+    let current = inner.current_task;
+    inner.tasks[current]
+        .memory_set
+        .munmap(crate::mm::VirtAddr::from(start), len)
 }
