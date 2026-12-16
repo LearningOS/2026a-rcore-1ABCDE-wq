@@ -1,4 +1,4 @@
-//! Implementation of  [`ProcessControlBlock`]
+﻿//! Implementation of  [`ProcessControlBlock`]
 
 use super::id::RecycleAllocator;
 use super::manager::insert_into_pid2process;
@@ -49,6 +49,14 @@ pub struct ProcessControlBlockInner {
     pub semaphore_list: Vec<Option<Arc<Semaphore>>>,
     /// condvar list
     pub condvar_list: Vec<Option<Arc<Condvar>>>,
+    /// whether deadlock detection is enabled
+    pub deadlock_detect: bool,
+    /// semaphore holdings: (sem_id, tid, count)
+    pub sem_holds: Vec<(usize, usize, usize)>,
+    /// mutex owners: (mutex_id, tid)
+    pub mutex_owner: Vec<(usize, usize)>,
+    /// blocked threads: (tid, is_mutex, resource_id)
+    pub waits: Vec<(usize, bool, usize)>,
 }
 
 impl ProcessControlBlockInner {
@@ -119,6 +127,10 @@ impl ProcessControlBlock {
                     mutex_list: Vec::new(),
                     semaphore_list: Vec::new(),
                     condvar_list: Vec::new(),
+                    deadlock_detect: false,
+                    sem_holds: Vec::new(),
+                    mutex_owner: Vec::new(),
+                    waits: Vec::new(),
                 })
             },
         });
@@ -245,6 +257,10 @@ impl ProcessControlBlock {
                     mutex_list: Vec::new(),
                     semaphore_list: Vec::new(),
                     condvar_list: Vec::new(),
+                    deadlock_detect: false,
+                    sem_holds: Vec::new(),
+                    mutex_owner: Vec::new(),
+                    waits: Vec::new(),
                 })
             },
         });
@@ -281,5 +297,92 @@ impl ProcessControlBlock {
     /// get pid
     pub fn getpid(&self) -> usize {
         self.pid.0
+    }
+}
+
+impl ProcessControlBlockInner {
+    /// Record that `tid` is about to block on a resource.
+    pub fn add_wait(&mut self, tid: usize, is_mutex: bool, id: usize) {
+        self.waits.push((tid, is_mutex, id));
+    }
+    /// Remove the wait record of `tid` (after it woke up).
+    pub fn remove_wait(&mut self, tid: usize) {
+        self.waits.retain(|(t, _, _)| *t != tid);
+    }
+    /// Record one unit of semaphore `sem_id` acquired by `tid`.
+    pub fn add_sem_hold(&mut self, sem_id: usize, tid: usize) {
+        if let Some(h) = self
+            .sem_holds
+            .iter_mut()
+            .find(|(s, t, _)| *s == sem_id && *t == tid)
+        {
+            h.2 += 1;
+        } else {
+            self.sem_holds.push((sem_id, tid, 1));
+        }
+    }
+    /// Record one unit of semaphore `sem_id` released by `tid`.
+    pub fn release_sem_hold(&mut self, sem_id: usize, tid: usize) {
+        if let Some(pos) = self
+            .sem_holds
+            .iter()
+            .position(|(s, t, _)| *s == sem_id && *t == tid)
+        {
+            if self.sem_holds[pos].2 > 1 {
+                self.sem_holds[pos].2 -= 1;
+            } else {
+                self.sem_holds.remove(pos);
+            }
+        }
+    }
+    /// Set (or clear) the owner of mutex `mutex_id`.
+    pub fn set_mutex_owner(&mut self, mutex_id: usize, tid: Option<usize>) {
+        self.mutex_owner.retain(|(m, _)| *m != mutex_id);
+        if let Some(t) = tid {
+            self.mutex_owner.push((mutex_id, t));
+        }
+    }
+    /// Current owner of mutex `mutex_id`.
+    pub fn mutex_owner_of(&self, mutex_id: usize) -> Option<usize> {
+        self.mutex_owner
+            .iter()
+            .find(|(m, _)| *m == mutex_id)
+            .map(|(_, t)| *t)
+    }
+    fn holders_of(&self, is_mutex: bool, id: usize) -> Vec<usize> {
+        if is_mutex {
+            self.mutex_owner
+                .iter()
+                .filter(|(m, _)| *m == id)
+                .map(|(_, t)| *t)
+                .collect()
+        } else {
+            self.sem_holds
+                .iter()
+                .filter(|(s, _, c)| *s == id && *c > 0)
+                .map(|(_, t, _)| *t)
+                .collect()
+        }
+    }
+    /// Would `tid` blocking on resource (is_mutex, id) close a wait cycle?
+    pub fn would_deadlock(&self, tid: usize, is_mutex: bool, id: usize) -> bool {
+        let mut stack: Vec<(bool, usize)> = Vec::new();
+        let mut visited: Vec<usize> = Vec::new();
+        stack.push((is_mutex, id));
+        while let Some((m, rid)) = stack.pop() {
+            for h in self.holders_of(m, rid) {
+                if h == tid {
+                    return true;
+                }
+                if visited.contains(&h) {
+                    continue;
+                }
+                visited.push(h);
+                if let Some(&(_, wm, wid)) = self.waits.iter().find(|(t, _, _)| *t == h) {
+                    stack.push((wm, wid));
+                }
+            }
+        }
+        false
     }
 }

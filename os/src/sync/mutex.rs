@@ -1,4 +1,4 @@
-//! Mutex (spin-like and blocking(sleep))
+﻿//! Mutex (spin-like and blocking(sleep))
 
 use super::UPSafeCell;
 use crate::task::TaskControlBlock;
@@ -96,10 +96,23 @@ impl Mutex for MutexBlocking {
         trace!("kernel: MutexBlocking::unlock");
         let mut mutex_inner = self.inner.exclusive_access();
         assert!(mutex_inner.locked);
-        if let Some(waking_task) = mutex_inner.wait_queue.pop_front() {
-            wakeup_task(waking_task);
-        } else {
+        let woken = mutex_inner.wait_queue.pop_front();
+        if woken.is_none() {
             mutex_inner.locked = false;
+        }
+        drop(mutex_inner);
+        if let Some(waking_task) = woken {
+            if let Some(proc) = waking_task.process.upgrade() {
+                let tid = waking_task
+                    .inner_exclusive_access()
+                    .res
+                    .as_ref()
+                    .unwrap()
+                    .tid;
+                proc.inner_exclusive_access().remove_wait(tid);
+            }
+            wakeup_task(waking_task);
         }
     }
 }
+

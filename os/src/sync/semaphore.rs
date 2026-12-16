@@ -1,4 +1,4 @@
-//! Semaphore
+﻿//! Semaphore
 
 use crate::sync::UPSafeCell;
 use crate::task::{block_current_and_run_next, current_task, wakeup_task, TaskControlBlock};
@@ -34,10 +34,18 @@ impl Semaphore {
         trace!("kernel: Semaphore::up");
         let mut inner = self.inner.exclusive_access();
         inner.count += 1;
-        if inner.count <= 0 {
-            if let Some(task) = inner.wait_queue.pop_front() {
-                wakeup_task(task);
+        let woken = if inner.count <= 0 {
+            inner.wait_queue.pop_front()
+        } else {
+            None
+        };
+        drop(inner);
+        if let Some(task) = woken {
+            if let Some(proc) = task.process.upgrade() {
+                let tid = task.inner_exclusive_access().res.as_ref().unwrap().tid;
+                proc.inner_exclusive_access().remove_wait(tid);
             }
+            wakeup_task(task);
         }
     }
 
@@ -53,3 +61,4 @@ impl Semaphore {
         }
     }
 }
+
