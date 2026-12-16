@@ -1,4 +1,4 @@
-//!Implementation of [`Processor`] and Intersection of control flow
+﻿//!Implementation of [`Processor`] and Intersection of control flow
 //!
 //! Here, the continuous operation of user apps in CPU is maintained,
 //! the current running state of CPU is recorded,
@@ -109,3 +109,19 @@ pub fn schedule(switched_task_cx_ptr: *mut TaskContext) {
         __switch(switched_task_cx_ptr, idle_task_cx_ptr);
     }
 }
+
+/// Map user pages for the current task.
+pub fn current_mmap(start: usize, len: usize, prot: u8) -> bool {
+    let task = current_task().unwrap();
+    let mut inner = task.inner_exclusive_access();
+    inner.memory_set.mmap(crate::mm::VirtAddr::from(start), len, prot)
+}
+
+/// Unmap user pages for the current task.
+pub fn current_munmap(start: usize, len: usize) -> bool {
+    let task = current_task().unwrap();
+    let mut inner = task.inner_exclusive_access();
+    inner.memory_set.munmap(crate::mm::VirtAddr::from(start), len)
+}
+
+
