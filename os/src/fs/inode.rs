@@ -1,10 +1,10 @@
-//! `Arc<Inode>` -> `OSInodeInner`: In order to open files concurrently
+﻿//! `Arc<Inode>` -> `OSInodeInner`: In order to open files concurrently
 //! we need to wrap `Inode` into `Arc`,but `Mutex` in `Inode` prevents
 //! file systems from being accessed simultaneously
 //!
 //! `UPSafeCell<OSInodeInner>` -> `OSInode`: for static `ROOT_INODE`,we
 //! need to wrap `OSInodeInner` into `UPSafeCell`
-use super::File;
+use super::{File, Stat, StatMode};
 use crate::drivers::BLOCK_DEVICE;
 use crate::mm::UserBuffer;
 use crate::sync::UPSafeCell;
@@ -56,6 +56,7 @@ impl OSInode {
 }
 
 lazy_static! {
+    /// The root inode of the root filesystem
     pub static ref ROOT_INODE: Arc<Inode> = {
         let efs = EasyFileSystem::open(BLOCK_DEVICE.clone());
         Arc::new(EasyFileSystem::root_inode(&efs))
@@ -126,6 +127,17 @@ pub fn open_file(name: &str, flags: OpenFlags) -> Option<Arc<OSInode>> {
 }
 
 impl File for OSInode {
+    fn stat(&self) -> Stat {
+        let inner = self.inner.exclusive_access();
+        let (mode, nlink, ino) = inner.inode.stat();
+        Stat {
+            dev: 0,
+            ino,
+            mode: StatMode::from_bits_truncate(mode),
+            nlink,
+            pad: [0; 7],
+        }
+    }
     fn readable(&self) -> bool {
         self.readable
     }
@@ -157,3 +169,5 @@ impl File for OSInode {
         total_write_size
     }
 }
+
+

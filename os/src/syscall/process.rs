@@ -2,7 +2,7 @@
 use alloc::sync::Arc;
 
 use crate::{
-    loader::get_app_data_by_name,
+    fs::{open_file, OpenFlags},
     mm::{check_user_range, translated_byte_buffer, translated_refmut, translated_str},
     task::{
         add_task, current_mmap, current_munmap, current_task, current_user_token,
@@ -56,9 +56,10 @@ pub fn sys_exec(path: *const u8) -> isize {
     trace!("kernel:pid[{}] sys_exec", current_task().unwrap().pid.0);
     let token = current_user_token();
     let path = translated_str(token, path);
-    if let Some(data) = get_app_data_by_name(path.as_str()) {
+    if let Some(app_inode) = open_file(path.as_str(), OpenFlags::RDONLY) {
+        let all_data = app_inode.read_all();
         let task = current_task().unwrap();
-        task.exec(data);
+        task.exec(all_data.as_slice());
         0
     } else {
         -1
@@ -173,8 +174,9 @@ pub fn sys_spawn(path: *const u8) -> isize {
     trace!("kernel:pid[{}] sys_spawn", current_task().unwrap().pid.0);
     let token = current_user_token();
     let path = translated_str(token, path);
-    if let Some(data) = get_app_data_by_name(path.as_str()) {
-        let new_task = TaskControlBlock::new(data);
+    if let Some(app_inode) = open_file(path.as_str(), OpenFlags::RDONLY) {
+        let data = app_inode.read_all();
+        let new_task = TaskControlBlock::new(data.as_slice());
         let pid = new_task.pid.0;
         let new_task = Arc::new(new_task);
         let parent = current_task().unwrap();
@@ -206,6 +208,8 @@ pub fn sys_set_priority(prio: isize) -> isize {
     inner.set_priority(prio as usize);
     prio
 }
+
+
 
 
 
